@@ -1,0 +1,12 @@
+target/
+dist/
+node_modules/
+.pnpm-store/
+.DS_Store
+.env
+.env.*
+*.log
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+src-tauri/target/

@@ -1,0 +1,14 @@
+[package]
+name = "fluxgate-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "fluxgate"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+fluxgate-core = { path = "../fluxgate-core" }
+rpassword = "7.3"
