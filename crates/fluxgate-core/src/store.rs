@@ -8,7 +8,7 @@ use crate::{
     models::{
         mask_secret, validate_api_key, validate_base_url, validate_key_name,
         validate_master_password, validate_project_name, DecryptedSecret, ManagedApp, Project,
-        SecretKeyInput, SecretKeyRecord,
+        SecretKeyInput, SecretKeyRecord, SecretKeyUpdateInput,
     },
     FluxGateError, Result,
 };
@@ -17,6 +17,7 @@ const APP_QUALIFIER: &str = "dev";
 const APP_ORGANIZATION: &str = "FluxGate";
 const APP_NAME: &str = "FluxGate";
 const MASTER_SALT_KEY: &str = "master_salt";
+const ENCRYPTION_ENABLED_KEY: &str = "encryption_enabled";
 const DEFAULT_KEY_PRIORITY: i64 = 100;
 const DEFAULT_KEY_WEIGHT: i64 = 1;
 
@@ -53,7 +54,7 @@ impl SqliteSecretStore {
         let mut statement = self.conn.prepare(
             "SELECT id, name, created_at, updated_at FROM projects ORDER BY lower(name) ASC",
         )?;
-        let rows = statement.query_map([], |row| project_from_row(row))?;
+        let rows = statement.query_map([], project_from_row)?;
 
         collect_rows(rows)
     }
@@ -104,7 +105,10 @@ impl SqliteSecretStore {
         let weight = normalize_positive(input.weight, DEFAULT_KEY_WEIGHT);
 
         let project = self.create_project(&project_name)?;
-        if self.find_key_id(project.id, input.app, &key_name)?.is_some() {
+        if self
+            .find_key_id(project.id, input.app, &key_name)?
+            .is_some()
+        {
             return Err(FluxGateError::DuplicateKey(key_name));
         }
 
@@ -133,6 +137,74 @@ impl SqliteSecretStore {
                 now.to_rfc3339()
             ],
         )?;
+
+        self.find_key_record(project.id, input.app, &key_name)?
+            .ok_or_else(|| FluxGateError::KeyNotFound(key_name))
+    }
+
+    pub fn update_key(&self, input: SecretKeyUpdateInput) -> Result<SecretKeyRecord> {
+        validate_master_password(&input.master_password)?;
+        let project_name = validate_project_name(&input.project_name)?;
+        let original_name = validate_key_name(&input.original_name)?;
+        let key_name = validate_key_name(&input.name)?;
+        let base_url = validate_base_url(&input.base_url)?;
+        let priority = normalize_positive(input.priority, DEFAULT_KEY_PRIORITY);
+        let weight = normalize_positive(input.weight, DEFAULT_KEY_WEIGHT);
+        let project = self
+            .find_project(&project_name)?
+            .ok_or_else(|| FluxGateError::ProjectNotFound(project_name.clone()))?;
+        let key_id = self
+            .find_key_id(project.id, input.app, &original_name)?
+            .ok_or_else(|| FluxGateError::KeyNotFound(original_name.clone()))?;
+
+        if key_name != original_name
+            && self
+                .find_key_id(project.id, input.app, &key_name)?
+                .is_some()
+        {
+            return Err(FluxGateError::DuplicateKey(key_name));
+        }
+
+        let now = Utc::now().to_rfc3339();
+        if let Some(next_api_key) = input.api_key {
+            let api_key = validate_api_key(&next_api_key)?;
+            let salt = self.get_or_create_master_salt()?;
+            let encrypted = encrypt_secret(&input.master_password, &api_key, &salt)?;
+            self.conn.execute(
+                "UPDATE secret_keys
+                 SET name = ?2, key_preview = ?3, base_url = ?4, enabled = ?5,
+                     priority = ?6, weight = ?7, encrypted_key = ?8, nonce = ?9, updated_at = ?10
+                 WHERE id = ?1",
+                params![
+                    key_id,
+                    &key_name,
+                    mask_secret(&api_key),
+                    &base_url,
+                    bool_to_i64(input.enabled),
+                    priority,
+                    weight,
+                    &encrypted.ciphertext,
+                    &encrypted.nonce,
+                    &now
+                ],
+            )?;
+        } else {
+            self.conn.execute(
+                "UPDATE secret_keys
+                 SET name = ?2, base_url = ?3, enabled = ?4,
+                     priority = ?5, weight = ?6, updated_at = ?7
+                 WHERE id = ?1",
+                params![
+                    key_id,
+                    &key_name,
+                    &base_url,
+                    bool_to_i64(input.enabled),
+                    priority,
+                    weight,
+                    &now
+                ],
+            )?;
+        }
 
         self.find_key_record(project.id, input.app, &key_name)?
             .ok_or_else(|| FluxGateError::KeyNotFound(key_name))
@@ -213,6 +285,17 @@ impl SqliteSecretStore {
         Ok(())
     }
 
+    pub fn encryption_enabled(&self) -> Result<bool> {
+        Ok(self
+            .get_app_state(ENCRYPTION_ENABLED_KEY)?
+            .map(|value| value == b"1")
+            .unwrap_or(false))
+    }
+
+    pub fn set_encryption_enabled(&self, enabled: bool) -> Result<()> {
+        self.set_app_state(ENCRYPTION_ENABLED_KEY, if enabled { b"1" } else { b"0" })
+    }
+
     fn migrate(&self) -> Result<()> {
         self.conn.execute_batch(
             "
@@ -279,13 +362,34 @@ impl SqliteSecretStore {
             .optional()?)
     }
 
+    fn get_app_state(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM app_state WHERE key = ?1",
+                params![key],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()?)
+    }
+
+    fn set_app_state(&self, key: &str, value: &[u8]) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO app_state (key, value)
+             VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
     fn find_project(&self, name: &str) -> Result<Option<Project>> {
         let project = self
             .conn
             .query_row(
                 "SELECT id, name, created_at, updated_at FROM projects WHERE name = ?1",
                 params![name],
-                |row| project_from_row(row),
+                project_from_row,
             )
             .optional()?;
 
@@ -319,7 +423,7 @@ impl SqliteSecretStore {
                  INNER JOIN projects p ON p.id = k.project_id
                  WHERE k.project_id = ?1 AND k.app = ?2 AND k.name = ?3",
                 params![project_id, app.as_str(), key_name],
-                |row| secret_record_from_row(row),
+                secret_record_from_row,
             )
             .optional()?)
     }

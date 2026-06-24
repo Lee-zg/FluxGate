@@ -110,7 +110,10 @@ fn create_service(database_path: Option<PathBuf>) -> fluxgate_core::Result<FluxG
     Ok(FluxGateService::from_store(store))
 }
 
-fn handle_project_command(service: &FluxGateService, command: ProjectCommand) -> fluxgate_core::Result<()> {
+fn handle_project_command(
+    service: &FluxGateService,
+    command: ProjectCommand,
+) -> fluxgate_core::Result<()> {
     match command {
         ProjectCommand::List => {
             let projects = service.list_projects()?;
@@ -119,7 +122,7 @@ fn handle_project_command(service: &FluxGateService, command: ProjectCommand) ->
                 return Ok(());
             }
 
-            println!("{:<24} {:<26} {}", "名称", "创建时间", "更新时间");
+            println!("{:<24} {:<26} 更新时间", "名称", "创建时间");
             for project in projects {
                 println!(
                     "{:<24} {:<26} {}",
@@ -148,8 +151,8 @@ fn handle_key_command(service: &FluxGateService, command: KeyCommand) -> fluxgat
             }
 
             println!(
-                "{:<16} {:<18} {:<34} {:<8} {:<8} {}",
-                "名称", "Key", "Base URL", "优先级", "权重", "状态"
+                "{:<16} {:<18} {:<34} {:<8} {:<8} 状态",
+                "名称", "Key", "Base URL", "优先级", "权重"
             );
             for key in keys {
                 let status = if key.current {
@@ -203,15 +206,23 @@ fn handle_use_command(service: &FluxGateService, args: UseArgs) -> fluxgate_core
     Ok(())
 }
 
-fn handle_current_command(service: &FluxGateService, args: CurrentArgs) -> fluxgate_core::Result<()> {
+fn handle_current_command(
+    service: &FluxGateService,
+    args: CurrentArgs,
+) -> fluxgate_core::Result<()> {
     let current = service.get_current_key(args.app)?;
     println!("应用：{}", current.app.display_name());
     println!("配置：{}", current.target_path);
     println!("存在：{}", if current.config_exists { "是" } else { "否" });
-    println!("Key：{}", current.masked_key.unwrap_or_else(|| "未检测到".to_string()));
+    println!(
+        "Key：{}",
+        current.masked_key.unwrap_or_else(|| "未检测到".to_string())
+    );
     println!(
         "Base URL：{}",
-        current.base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_string())
+        current
+            .base_url
+            .unwrap_or_else(|| DEFAULT_BASE_URL.to_string())
     );
     Ok(())
 }
@@ -248,12 +259,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_app() {
-        let result = Cli::try_parse_from([
-            "fluxgate",
-            "current",
-            "--app",
-            "unknown",
-        ]);
+        let result = Cli::try_parse_from(["fluxgate", "current", "--app", "unknown"]);
 
         assert!(result.is_err());
     }

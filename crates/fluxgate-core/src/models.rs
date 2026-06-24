@@ -138,6 +138,20 @@ pub struct SecretKeyInput {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SecretKeyUpdateInput {
+    pub project_name: String,
+    pub app: ManagedApp,
+    pub original_name: String,
+    pub name: String,
+    pub api_key: Option<String>,
+    pub base_url: String,
+    pub master_password: String,
+    pub enabled: bool,
+    pub priority: i64,
+    pub weight: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SwitchKeyInput {
     pub project_name: String,
     pub app: ManagedApp,
@@ -153,6 +167,35 @@ pub struct SwitchResult {
     pub target_path: String,
     pub base_url: String,
     pub switched_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ConnectionTestInput {
+    pub project_name: String,
+    pub app: ManagedApp,
+    pub key_name: String,
+    pub master_password: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ConnectionTestResult {
+    pub ok: bool,
+    pub status_code: Option<u16>,
+    pub latency_ms: u64,
+    pub message: String,
+    pub checked_at: DateTime<Utc>,
+}
+
+impl ConnectionTestResult {
+    pub fn new(ok: bool, status_code: Option<u16>, latency_ms: u64, message: String) -> Self {
+        Self {
+            ok,
+            status_code,
+            latency_ms,
+            message,
+            checked_at: Utc::now(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -263,6 +306,13 @@ pub fn validate_base_url(base_url: &str) -> Result<String> {
         )));
     }
 
+    // url crate 会容忍 https:///v1 这类缺少 authority 的输入，先按原始文本拦截。
+    if normalized.starts_with("http:///") || normalized.starts_with("https:///") {
+        return Err(FluxGateError::Validation(
+            "Base URL 必须包含主机名".to_string(),
+        ));
+    }
+
     let parsed = url::Url::parse(normalized)
         .map_err(|_| FluxGateError::Validation("Base URL 必须是合法 URL".to_string()))?;
     if parsed.scheme() != "https" && parsed.scheme() != "http" {
@@ -271,7 +321,9 @@ pub fn validate_base_url(base_url: &str) -> Result<String> {
         ));
     }
     if parsed.host_str().is_none() {
-        return Err(FluxGateError::Validation("Base URL 必须包含主机名".to_string()));
+        return Err(FluxGateError::Validation(
+            "Base URL 必须包含主机名".to_string(),
+        ));
     }
 
     Ok(normalized.trim_end_matches('/').to_string())

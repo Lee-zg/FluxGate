@@ -23,7 +23,11 @@ pub fn generate_salt() -> [u8; MASTER_SALT_LEN] {
     salt
 }
 
-pub fn encrypt_secret(master_password: &str, plaintext: &str, salt: &[u8]) -> Result<EncryptedSecret> {
+pub fn encrypt_secret(
+    master_password: &str,
+    plaintext: &str,
+    salt: &[u8],
+) -> Result<EncryptedSecret> {
     let cipher = build_cipher(master_password, salt)?;
     let mut nonce = [0u8; NONCE_LEN];
     OsRng.fill_bytes(&mut nonce);
@@ -38,7 +42,12 @@ pub fn encrypt_secret(master_password: &str, plaintext: &str, salt: &[u8]) -> Re
     })
 }
 
-pub fn decrypt_secret(master_password: &str, ciphertext: &[u8], nonce: &[u8], salt: &[u8]) -> Result<String> {
+pub fn decrypt_secret(
+    master_password: &str,
+    ciphertext: &[u8],
+    nonce: &[u8],
+    salt: &[u8],
+) -> Result<String> {
     if nonce.len() != NONCE_LEN {
         return Err(FluxGateError::DecryptionFailed);
     }
@@ -62,7 +71,7 @@ fn build_cipher(master_password: &str, salt: &[u8]) -> Result<Aes256Gcm> {
         .hash_password_into(master_password.as_bytes(), salt, &mut key)
         .map_err(|_| FluxGateError::EncryptionFailed)?;
 
-    Ok(Aes256Gcm::new_from_slice(&key).map_err(|_| FluxGateError::EncryptionFailed)?)
+    Aes256Gcm::new_from_slice(&key).map_err(|_| FluxGateError::EncryptionFailed)
 }
 
 #[cfg(test)]
@@ -73,8 +82,13 @@ mod tests {
     fn encrypt_and_decrypt_secret() {
         let salt = generate_salt();
         let encrypted = encrypt_secret("password-123", "sk-test-value", &salt).unwrap();
-        let decrypted =
-            decrypt_secret("password-123", &encrypted.ciphertext, &encrypted.nonce, &salt).unwrap();
+        let decrypted = decrypt_secret(
+            "password-123",
+            &encrypted.ciphertext,
+            &encrypted.nonce,
+            &salt,
+        )
+        .unwrap();
 
         assert_eq!(decrypted, "sk-test-value");
     }
@@ -83,7 +97,12 @@ mod tests {
     fn decrypt_fails_with_wrong_password() {
         let salt = generate_salt();
         let encrypted = encrypt_secret("password-123", "sk-test-value", &salt).unwrap();
-        let result = decrypt_secret("password-456", &encrypted.ciphertext, &encrypted.nonce, &salt);
+        let result = decrypt_secret(
+            "password-456",
+            &encrypted.ciphertext,
+            &encrypted.nonce,
+            &salt,
+        );
 
         assert!(matches!(result, Err(FluxGateError::DecryptionFailed)));
     }

@@ -52,7 +52,18 @@ export interface AddKeyPayload {
   name: string;
   api_key: string;
   base_url: string;
-  master_password: string;
+  enabled: boolean;
+  priority: number;
+  weight: number;
+}
+
+export interface UpdateKeyPayload {
+  project_name: string;
+  app: ManagedApp;
+  original_name: string;
+  name: string;
+  api_key?: string;
+  base_url: string;
   enabled: boolean;
   priority: number;
   weight: number;
@@ -62,7 +73,19 @@ export interface SwitchKeyPayload {
   project_name: string;
   app: ManagedApp;
   key_name: string;
-  master_password: string;
+}
+
+export interface AppProcessPayload {
+  app: ManagedApp;
+  launch_path?: string;
+}
+
+export interface AppProcessState {
+  app: ManagedApp;
+  running: boolean;
+  process_names: string[];
+  can_close: boolean;
+  message: string;
 }
 
 export interface SwitchResult {
@@ -74,3 +97,27 @@ export interface SwitchResult {
   switched_at: string;
 }
 
+export interface ConnectionTestPayload {
+  project_name: string;
+  app: ManagedApp;
+  key_name: string;
+}
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  status_code?: number;
+  latency_ms: number;
+  message: string;
+  checked_at: string;
+}
+
+export interface SecuritySettingsState {
+  encryption_enabled: boolean;
+  password_configured: boolean;
+  unlocked: boolean;
+}
+
+export interface SecuritySettingsPayload {
+  encryption_enabled: boolean;
+  encryption_password?: string;
+}

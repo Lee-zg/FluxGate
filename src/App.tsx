@@ -1,336 +1,254 @@
-import {
-  Check,
-  CircleAlert,
-  Database,
-  KeyRound,
-  Loader2,
-  Plus,
-  RefreshCcw,
-  ShieldCheck,
-  ToggleRight,
-} from "lucide-react";
-import { FormEvent, useEffect, useMemo, useState } from "react";
-import {
-  addKey,
-  createProject,
-  getCurrentKey,
-  listKeys,
-  listProjects,
-  listSupportedApps,
-  switchKey,
-} from "./tauri";
-import type { CurrentKeyState, ManagedApp, Project, SecretKeyRecord, SupportedApp } from "./types";
+import Box from "@mui/material/Box";
+import CssBaseline from "@mui/material/CssBaseline";
+import LinearProgress from "@mui/material/LinearProgress";
+import { ThemeProvider } from "@mui/material/styles";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { AppSidebar } from "./main-page/components/AppSidebar";
+import { AppShell } from "./main-page/components/AppShell";
+import { CurrentKeyDetailsDrawer } from "./main-page/components/CurrentKeyDetailsDrawer";
+import { FeedbackCenter } from "./main-page/components/FeedbackCenter";
+import { KeyEditorDialog } from "./main-page/components/KeyEditorDialog";
+import { KeyWorkspace } from "./main-page/components/KeyWorkspace";
+import { ProjectDialog } from "./main-page/components/ProjectDialog";
+import { RestartConfirmDialog } from "./main-page/components/RestartConfirmDialog";
+import { SwitchConfirmDialog } from "./main-page/components/SwitchConfirmDialog";
+import { WorkspaceHeader } from "./main-page/components/WorkspaceHeader";
+import { useAppCatalog } from "./main-page/hooks/useAppCatalog";
+import { useKeyWorkspace } from "./main-page/hooks/useKeyWorkspace";
+import { useOperationFeedback } from "./main-page/hooks/useOperationFeedback";
+import { useThemeMode } from "./main-page/hooks/useThemeMode";
+import { formatErrorMessage } from "./main-page/utils";
+import { createAppTheme } from "./theme";
+import type { SecretKeyRecord } from "./types";
+import { closeWindow, minimizeWindow, startDragging, toggleMaximizeWindow } from "./windowControls";
 
-const DEFAULT_PROJECT_NAME = "default";
-const DEFAULT_BASE_URL = "https://api.openai.com/v1";
-const DEFAULT_KEY_PRIORITY = 100;
-const DEFAULT_KEY_WEIGHT = 1;
+const LazySettingsPanel = lazy(() =>
+  import("./SettingsPanel").then((module) => ({
+    default: module.SettingsPanel,
+  })),
+);
 
-type Notice = {
-  kind: "success" | "error" | "info";
-  text: string;
-};
+const usePrefersReducedMotion = () => {
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
 
-const appLabels: Record<ManagedApp, string> = {
-  codex: "Codex",
-  cursor: "Cursor",
-  vscode: "VS Code",
-  continue: "Continue",
-  openwebui: "Open WebUI",
-  claude_code: "Claude Code",
-  custom_openai_compatible: "OpenAI Compatible",
+  useEffect(() => {
+    const mediaQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const updatePreference = () => setPrefersReducedMotion(mediaQuery.matches);
+    updatePreference();
+    mediaQuery.addEventListener("change", updatePreference);
+
+    return () => mediaQuery.removeEventListener("change", updatePreference);
+  }, []);
+
+  return prefersReducedMotion;
 };
 
 export const App = () => {
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [supportedApps, setSupportedApps] = useState<SupportedApp[]>([]);
-  const [selectedProject, setSelectedProject] = useState(DEFAULT_PROJECT_NAME);
-  const [selectedApp, setSelectedApp] = useState<ManagedApp>("codex");
-  const [keys, setKeys] = useState<SecretKeyRecord[]>([]);
-  const [currentKey, setCurrentKey] = useState<CurrentKeyState | null>(null);
-  const [notice, setNotice] = useState<Notice>({ kind: "info", text: "正在加载本地配置" });
-  const [loading, setLoading] = useState(false);
+  const { themeMode, toggleThemeMode } = useThemeMode();
+  const prefersReducedMotion = usePrefersReducedMotion();
+  const theme = useMemo(() => createAppTheme(themeMode), [themeMode]);
+  const feedback = useOperationFeedback();
+  const [settingsPanelOpen, setSettingsPanelOpen] = useState(false);
+  const [projectDialogOpen, setProjectDialogOpen] = useState(false);
+  const [restartDialogOpen, setRestartDialogOpen] = useState(false);
+  const [keyEditorRecord, setKeyEditorRecord] = useState<SecretKeyRecord | undefined>();
+  const [keyEditorOpen, setKeyEditorOpen] = useState(false);
+  const [currentKeyDetailsOpen, setCurrentKeyDetailsOpen] = useState(false);
 
-  const [projectName, setProjectName] = useState(DEFAULT_PROJECT_NAME);
-  const [keyName, setKeyName] = useState("");
-  const [baseUrl, setBaseUrl] = useState(DEFAULT_BASE_URL);
-  const [apiKey, setApiKey] = useState("");
-  const [masterPassword, setMasterPassword] = useState("");
-
-  const selectedAppMeta = useMemo(
-    () => supportedApps.find((item) => item.app === selectedApp),
-    [selectedApp, supportedApps],
-  );
-
-  const refreshData = async (project = selectedProject, app = selectedApp) => {
-    setLoading(true);
-    try {
-      const [nextProjects, nextApps, nextKeys, nextCurrentKey] = await Promise.all([
-        listProjects(),
-        listSupportedApps(),
-        listKeys(project, app),
-        getCurrentKey(app),
-      ]);
-      setProjects(nextProjects);
-      setSupportedApps(nextApps);
-      setKeys(nextKeys);
-      setCurrentKey(nextCurrentKey);
-      setNotice({ kind: "success", text: "本地状态已同步" });
-    } catch (error) {
-      setNotice({ kind: "error", text: error instanceof Error ? error.message : String(error) });
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    refreshData().catch((error: unknown) => {
-      setNotice({ kind: "error", text: error instanceof Error ? error.message : String(error) });
-    });
+  const openSettings = useCallback(() => {
+    setSettingsPanelOpen(true);
   }, []);
 
+  const workspace = useKeyWorkspace({
+    notify: feedback.notify,
+    onOpenSettings: openSettings,
+  });
+  const { state } = workspace;
+  const { appCatalogById, selectedAppEntry, visibleAppById, visibleApps } = useAppCatalog(
+    state.supportedApps,
+    state.selectedApp,
+  );
+  const selectWorkspaceApp = workspace.selectApp;
+
   useEffect(() => {
-    refreshData(selectedProject, selectedApp).catch((error: unknown) => {
-      setNotice({ kind: "error", text: error instanceof Error ? error.message : String(error) });
-    });
-  }, [selectedProject, selectedApp]);
-
-  const handleCreateProject = async () => {
-    const normalizedName = projectName.trim();
-    if (!normalizedName) {
-      setNotice({ kind: "error", text: "项目名称不能为空" });
-      return;
+    if (visibleApps.length > 0 && !visibleAppById.has(state.selectedApp)) {
+      selectWorkspaceApp(visibleApps[0].id);
     }
+  }, [selectWorkspaceApp, state.selectedApp, visibleAppById, visibleApps]);
 
-    try {
-      const project = await createProject(normalizedName);
-      setSelectedProject(project.name);
-      setProjectName(project.name);
-      await refreshData(project.name, selectedApp);
-    } catch (error) {
-      setNotice({ kind: "error", text: error instanceof Error ? error.message : String(error) });
-    }
+  const runWindowAction = useCallback(
+    (action: () => Promise<void>, failureMessage: string) => {
+      action().catch((error: unknown) => {
+        feedback.notify({
+          kind: "error",
+          phase: "error",
+          source: "window",
+          text: `${failureMessage}: ${formatErrorMessage(error)}`,
+        });
+      });
+    },
+    [feedback],
+  );
+
+  const openCreateKeyDialog = () => {
+    setKeyEditorRecord(undefined);
+    setKeyEditorOpen(true);
   };
 
-  const handleAddKey = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const normalizedName = keyName.trim();
-
-    if (!normalizedName || !apiKey.trim() || !masterPassword.trim()) {
-      setNotice({ kind: "error", text: "密钥名称、API Key 和主密码都不能为空" });
-      return;
-    }
-
-    try {
-      await addKey({
-        project_name: selectedProject,
-        app: selectedApp,
-        name: normalizedName,
-        api_key: apiKey,
-        base_url: baseUrl.trim() || DEFAULT_BASE_URL,
-        master_password: masterPassword,
-        enabled: true,
-        priority: DEFAULT_KEY_PRIORITY,
-        weight: DEFAULT_KEY_WEIGHT,
-      });
-      setKeyName("");
-      setApiKey("");
-      await refreshData(selectedProject, selectedApp);
-    } catch (error) {
-      setNotice({ kind: "error", text: error instanceof Error ? error.message : String(error) });
-    }
+  const openEditKeyDialog = (record: SecretKeyRecord) => {
+    setKeyEditorRecord(record);
+    setKeyEditorOpen(true);
   };
 
-  const handleSwitchKey = async (record: SecretKeyRecord) => {
-    if (!masterPassword.trim()) {
-      setNotice({ kind: "error", text: "切换前需要输入主密码" });
-      return;
-    }
+  const closeKeyEditorDialog = () => {
+    setKeyEditorOpen(false);
+    setKeyEditorRecord(undefined);
+  };
 
-    try {
-      const result = await switchKey({
-        project_name: record.project_name,
-        app: record.app,
-        key_name: record.name,
-        master_password: masterPassword,
-      });
-      setNotice({
-        kind: "success",
-        text: `已切换 ${appLabels[result.app]} / ${result.key_name}`,
-      });
-      await refreshData(record.project_name, record.app);
-    } catch (error) {
-      setNotice({ kind: "error", text: error instanceof Error ? error.message : String(error) });
-    }
+  const handleSwitchKey = (record: SecretKeyRecord) => {
+    void workspace.requestSwitchKey(record, appCatalogById.get(record.app));
+  };
+
+  const handleConfirmSwitch = async () => {
+    const pendingApp = state.switchConfirmation.record?.app ?? state.selectedApp;
+    await workspace.confirmCloseAndSwitch(appCatalogById.get(pendingApp));
+  };
+
+  const handleConfirmRestart = async () => {
+    await workspace.restartApplication();
+    setRestartDialogOpen(false);
   };
 
   return (
-    <main className="app-shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-mark">
-            <KeyRound size={22} />
-          </div>
-          <div>
-            <h1>FluxGate</h1>
-            <p>API Key Manager</p>
-          </div>
-        </div>
+    <ThemeProvider theme={theme}>
+      <CssBaseline />
+      <AppShell
+        onCloseWindow={() => runWindowAction(closeWindow, "关闭窗口失败")}
+        onMinimizeWindow={() => runWindowAction(minimizeWindow, "最小化窗口失败")}
+        onStartDragging={() => runWindowAction(startDragging, "拖动窗口失败")}
+        onToggleMaximizeWindow={() => runWindowAction(toggleMaximizeWindow, "最大化窗口失败")}
+        onToggleThemeMode={toggleThemeMode}
+        prefersReducedMotion={prefersReducedMotion}
+        selectedAppEntry={selectedAppEntry}
+        sidebar={
+          <AppSidebar
+            onOpenSettings={openSettings}
+            onSelectApp={workspace.selectApp}
+            selectedApp={state.selectedApp}
+            themeMode={themeMode}
+            visibleApps={visibleApps}
+          />
+        }
+        themeMode={themeMode}
+      >
+        <Box
+          component="main"
+          sx={{
+            display: "grid",
+            gap: 1.25,
+            gridTemplateRows: "auto auto minmax(0, 1fr)",
+            minHeight: 0,
+            minWidth: 0,
+            overflow: "hidden",
+            p: { sm: 2, xs: 1 },
+          }}
+        >
+          <WorkspaceHeader
+            activeKeyRecord={workspace.activeKeyRecord}
+            currentKey={state.currentKey}
+            onAddKey={openCreateKeyDialog}
+            onCreateProject={() => setProjectDialogOpen(true)}
+            onOpenCurrentKeyDetails={() => setCurrentKeyDetailsOpen(true)}
+            onOpenSettings={openSettings}
+            onRefresh={workspace.refreshCurrent}
+            onRestart={() => setRestartDialogOpen(true)}
+            onSelectApp={workspace.selectApp}
+            onSelectProject={workspace.selectProject}
+            projectNames={workspace.projectNames}
+            refreshing={state.refreshing}
+            selectedApp={state.selectedApp}
+            selectedAppEntry={selectedAppEntry}
+            selectedProject={state.selectedProject}
+            visibleApps={visibleApps}
+          />
 
-        <section className="control-group">
-          <label htmlFor="projectName">项目</label>
-          <div className="inline-input">
-            <input
-              id="projectName"
-              value={projectName}
-              onChange={(event) => setProjectName(event.target.value)}
-              placeholder="default"
-            />
-            <button type="button" className="icon-button" onClick={handleCreateProject} title="新建项目">
-              <Plus size={17} />
-            </button>
-          </div>
-          <select value={selectedProject} onChange={(event) => setSelectedProject(event.target.value)}>
-            {[DEFAULT_PROJECT_NAME, ...projects.map((project) => project.name)]
-              .filter((name, index, allNames) => allNames.indexOf(name) === index)
-              .map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-          </select>
-        </section>
+          {state.refreshing && !state.initializing ? <LinearProgress aria-label="正在同步本地状态" /> : <Box />}
 
-        <section className="control-group">
-          <label htmlFor="managedApp">应用</label>
-          <select
-            id="managedApp"
-            value={selectedApp}
-            onChange={(event) => setSelectedApp(event.target.value as ManagedApp)}
-          >
-            {supportedApps.length === 0 ? (
-              <option value="codex">Codex</option>
-            ) : (
-              supportedApps.map((item) => (
-                <option key={item.app} value={item.app}>
-                  {item.display_name}
-                  {item.implemented ? "" : "（预设）"}
-                </option>
-              ))
-            )}
-          </select>
-        </section>
+          <KeyWorkspace
+            activeKeyRecord={workspace.activeKeyRecord}
+            connectionResults={state.connectionResults}
+            currentKey={state.currentKey}
+            initializing={state.initializing}
+            keyRowsPerPage={state.keyRowsPerPage}
+            keyTablePage={state.keyTablePage}
+            keys={state.keys}
+            onAddKey={openCreateKeyDialog}
+            onEditKey={openEditKeyDialog}
+            onPageChange={workspace.setKeyTablePage}
+            onRowsPerPageChange={workspace.setKeyRowsPerPage}
+            onSwitchKey={handleSwitchKey}
+            onTestKey={(record) => {
+              void workspace.testKey(record);
+            }}
+            refreshing={state.refreshing}
+            selectedAppEntry={selectedAppEntry}
+            switchPhase={state.switchPhase}
+            switchingKeyId={state.switchingKeyId}
+            testingKeyId={state.testingKeyId}
+          />
+        </Box>
+      </AppShell>
 
-        <section className="status-panel">
-          <div className="status-title">
-            <Database size={18} />
-            <span>当前配置</span>
-          </div>
-          <dl>
-            <dt>应用</dt>
-            <dd>{selectedAppMeta?.display_name ?? appLabels[selectedApp]}</dd>
-            <dt>Key</dt>
-            <dd>{currentKey?.masked_key ?? "未检测到"}</dd>
-            <dt>Base URL</dt>
-            <dd>{currentKey?.base_url ?? DEFAULT_BASE_URL}</dd>
-            <dt>路径</dt>
-            <dd className="path-text">{currentKey?.target_path ?? "~/.codex/config.toml"}</dd>
-          </dl>
-        </section>
-      </aside>
+      <ProjectDialog
+        onClose={() => setProjectDialogOpen(false)}
+        onCreate={workspace.createProjectByName}
+        open={projectDialogOpen}
+      />
 
-      <section className="workspace">
-        <header className="toolbar">
-          <div>
-            <p className="eyebrow">本地优先</p>
-            <h2>{selectedProject} / {appLabels[selectedApp]}</h2>
-          </div>
-          <button type="button" className="secondary-button" onClick={() => refreshData()} disabled={loading}>
-            {loading ? <Loader2 className="spin" size={17} /> : <RefreshCcw size={17} />}
-            刷新
-          </button>
-        </header>
+      <KeyEditorDialog
+        onClose={closeKeyEditorDialog}
+        onSave={workspace.saveKeyForm}
+        open={keyEditorOpen}
+        record={keyEditorRecord}
+        selectedApp={state.selectedApp}
+        selectedAppEntry={selectedAppEntry}
+        selectedProject={state.selectedProject}
+      />
 
-        <div className={`notice ${notice.kind}`}>
-          {notice.kind === "error" ? <CircleAlert size={18} /> : <ShieldCheck size={18} />}
-          <span>{notice.text}</span>
-        </div>
+      <SwitchConfirmDialog
+        confirmation={state.switchConfirmation}
+        onCancel={workspace.cancelSwitchConfirmation}
+        onConfirm={handleConfirmSwitch}
+        selectedAppEntry={selectedAppEntry}
+      />
 
-        <section className="form-band">
-          <form onSubmit={handleAddKey} className="key-form">
-            <label>
-              密钥名称
-              <input value={keyName} onChange={(event) => setKeyName(event.target.value)} placeholder="main" />
-            </label>
-            <label>
-              Base URL
-              <input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} />
-            </label>
-            <label>
-              API Key
-              <input
-                value={apiKey}
-                onChange={(event) => setApiKey(event.target.value)}
-                type="password"
-                autoComplete="off"
-                placeholder="sk-..."
-              />
-            </label>
-            <label>
-              主密码
-              <input
-                value={masterPassword}
-                onChange={(event) => setMasterPassword(event.target.value)}
-                type="password"
-                autoComplete="current-password"
-                placeholder="用于加密和切换"
-              />
-            </label>
-            <button type="submit" className="primary-button">
-              <Plus size={18} />
-              添加密钥
-            </button>
-          </form>
-        </section>
+      <CurrentKeyDetailsDrawer
+        activeKeyRecord={workspace.activeKeyRecord}
+        currentKey={state.currentKey}
+        lastSwitchResult={state.lastSwitchResult}
+        onClose={() => setCurrentKeyDetailsOpen(false)}
+        open={currentKeyDetailsOpen}
+        selectedApp={state.selectedApp}
+        selectedAppEntry={selectedAppEntry}
+      />
 
-        <section className="table-wrap">
-          <div className="table-title">
-            <h3>密钥池</h3>
-            <span>{keys.length} 个密钥</span>
-          </div>
-          <div className="key-table" role="table" aria-label="密钥池">
-            <div className="table-row table-head" role="row">
-              <span>名称</span>
-              <span>Key</span>
-              <span>Base URL</span>
-              <span>优先级</span>
-              <span>权重</span>
-              <span>状态</span>
-              <span>操作</span>
-            </div>
-            {keys.length === 0 ? (
-              <div className="empty-state">暂无密钥</div>
-            ) : (
-              keys.map((record) => (
-                <div className="table-row" role="row" key={record.id}>
-                  <span className="strong">{record.name}</span>
-                  <span>{record.masked_key}</span>
-                  <span className="path-text">{record.base_url}</span>
-                  <span>{record.priority}</span>
-                  <span>{record.weight}</span>
-                  <span className={record.current ? "pill active" : "pill"}>
-                    {record.current ? <Check size={15} /> : <ToggleRight size={15} />}
-                    {record.current ? "当前" : record.enabled ? "可用" : "禁用"}
-                  </span>
-                  <button type="button" className="row-button" onClick={() => handleSwitchKey(record)}>
-                    切换
-                  </button>
-                </div>
-              ))
-            )}
-          </div>
-        </section>
-      </section>
-    </main>
+      <RestartConfirmDialog
+        onClose={() => setRestartDialogOpen(false)}
+        onConfirm={handleConfirmRestart}
+        open={restartDialogOpen}
+      />
+
+      {settingsPanelOpen ? (
+        <Suspense fallback={<LinearProgress aria-label="正在加载设置面板" />}>
+          <LazySettingsPanel
+            onClose={() => setSettingsPanelOpen(false)}
+            open={settingsPanelOpen}
+            themeMode={themeMode}
+          />
+        </Suspense>
+      ) : null}
+
+      <FeedbackCenter notice={feedback.notice} onClose={feedback.closeNotice} open={feedback.open} />
+    </ThemeProvider>
   );
 };

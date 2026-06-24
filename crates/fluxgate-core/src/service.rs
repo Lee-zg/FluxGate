@@ -3,8 +3,9 @@ use chrono::Utc;
 use crate::{
     adapter::{AppAdapter, CodexAdapter},
     models::{
-        supported_apps, CurrentKeyState, ManagedApp, Project, SecretKeyInput, SecretKeyRecord,
-        SupportedApp, SwitchKeyInput, SwitchResult,
+        supported_apps, ConnectionTestInput, CurrentKeyState, DecryptedSecret, ManagedApp, Project,
+        SecretKeyInput, SecretKeyRecord, SecretKeyUpdateInput, SupportedApp, SwitchKeyInput,
+        SwitchResult,
     },
     FluxGateError, Result, SqliteSecretStore,
 };
@@ -44,6 +45,10 @@ impl FluxGateService {
         self.store.add_key(input)
     }
 
+    pub fn update_key(&self, input: SecretKeyUpdateInput) -> Result<SecretKeyRecord> {
+        self.store.update_key(input)
+    }
+
     pub fn switch_key(&self, input: SwitchKeyInput) -> Result<SwitchResult> {
         let decrypted = self.store.decrypt_key(
             &input.project_name,
@@ -53,7 +58,8 @@ impl FluxGateService {
         )?;
         let adapter = self.adapter_for(input.app)?;
         let target_path = adapter.switch_key(&decrypted.api_key, &decrypted.base_url)?;
-        self.store.mark_current(decrypted.id, &decrypted.project_name, decrypted.app)?;
+        self.store
+            .mark_current(decrypted.id, &decrypted.project_name, decrypted.app)?;
 
         Ok(SwitchResult {
             project_name: decrypted.project_name,
@@ -63,6 +69,18 @@ impl FluxGateService {
             base_url: decrypted.base_url,
             switched_at: Utc::now(),
         })
+    }
+
+    pub fn decrypt_key_for_connection(
+        &self,
+        input: &ConnectionTestInput,
+    ) -> Result<DecryptedSecret> {
+        self.store.decrypt_key(
+            &input.project_name,
+            input.app,
+            &input.key_name,
+            &input.master_password,
+        )
     }
 
     pub fn get_current_key(&self, app: ManagedApp) -> Result<CurrentKeyState> {
@@ -78,6 +96,14 @@ impl FluxGateService {
         }
 
         self.adapter_for(app)?.read_current()
+    }
+
+    pub fn encryption_enabled(&self) -> Result<bool> {
+        self.store.encryption_enabled()
+    }
+
+    pub fn set_encryption_enabled(&self, enabled: bool) -> Result<()> {
+        self.store.set_encryption_enabled(enabled)
     }
 
     fn adapter_for(&self, app: ManagedApp) -> Result<Box<dyn AppAdapter>> {
